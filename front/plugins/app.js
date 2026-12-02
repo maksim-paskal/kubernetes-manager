@@ -31,6 +31,7 @@ import {
 
 import CopyAlert from '~/components/CopyAlert.vue'
 import { sessionExpiredMessage } from '~/utils/sessionExpired'
+import { rememberRequest, requestDetails } from '~/utils/requestDetails'
 
 Vue.component('b-navbar', BNavbar)
 Vue.component('b-navbar-nav', BNavbarNav)
@@ -115,6 +116,11 @@ function installSessionExpiryHandler() {
 
     const response = await originalFetch(input, { redirect: "manual", ...init })
     if (response.type !== "opaqueredirect" && response.status !== 401) {
+      const isRequest = typeof Request !== "undefined" && input instanceof Request
+
+      // the error of the response shows the request, see responseError
+      rememberRequest(response, (init.method || (isRequest ? input.method : "GET")).toUpperCase(), url, init.body)
+
       return response
     }
 
@@ -181,15 +187,16 @@ Vue.mixin({
       return ""
     },
     // responseError makes an error from a failed fetch response,
-    // the message is the text, an empty line, "x-request-id: <id>" (only if the header exists)
-    // and "date: <time>" on the last line, the time of the error is in UTC,
+    // the message is the text, an empty line, "x-request-id: <id>" (only if the header exists),
+    // "request: <method> <path>", "query: <query>" and "body: <body>" (only if they exist, see
+    // utils/requestDetails.js) and "date: <time>" on the last line, the time of the error is in UTC,
     // so the user can send it to support and the request can be found in the logs
     async responseError(response) {
       const time = new Date().toISOString().replace(/\.\d+Z$/, "")
       const text = (await response.text()).trim()
       const requestID = response.headers.get("x-request-id")
 
-      const details = [`date: ${time}`]
+      const details = [...requestDetails(response), `date: ${time}`]
       if (requestID) details.unshift(`x-request-id: ${requestID}`)
 
       return Error(`${text}\n\n${details.join("\n")}`)
