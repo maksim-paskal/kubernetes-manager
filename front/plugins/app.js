@@ -178,6 +178,17 @@ Vue.mixin({
 
       return ""
     },
+    // responseError makes an error from a failed fetch response,
+    // the message is "[time;x-request-id] text", the time of the error is in UTC
+    // and the x-request-id header is added only if it exists,
+    // so the user can send it to support and the request can be found in the logs
+    async responseError(response) {
+      const time = new Date().toISOString().replace(/\.\d+Z$/, "Z")
+      const text = (await response.text()).trim()
+      const requestID = response.headers.get("x-request-id")
+
+      return Error(`[${time}${requestID ? `;${requestID}` : ""}] ${text}`)
+    },
     async loadUser() {
       try {
         const info = await fetch("/api/whoami");
@@ -185,7 +196,7 @@ Vue.mixin({
           const data = await info.json();
           this.$store.commit("setUser", { user: data.Result.Name, email: data.Result.Email });
         } else {
-          throw Error(await info.text());
+          throw await this.responseError(info);
         }
       } catch (e) {
         this.errorText = e.message
@@ -198,7 +209,7 @@ Vue.mixin({
           const data = await info.json();
           this.$store.commit("setEnvironment", data.Result);
         } else {
-          throw Error(await info.text());
+          throw await this.responseError(info);
         }
       } catch (e) {
         this.errorText = e.message
@@ -211,7 +222,7 @@ Vue.mixin({
           const data = await config.json()
           this.$store.commit("setConfig", data.Result)
         } else {
-          throw Error(await config.text())
+          throw await this.responseError(config)
         }
       } catch (e) {
         this.errorText = e.message
@@ -246,7 +257,7 @@ Vue.mixin({
           const resultData = await result.json()
           this.infoText = resultData.Result
         } else {
-          throw Error(await result.text())
+          throw await this.responseError(result)
         }
       } catch (e) {
         this.errorText = e.message

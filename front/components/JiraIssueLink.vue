@@ -51,8 +51,7 @@ export default {
         this.status = data.Result.fields.status.name;
       }
     } else {
-      const text = await result.text();
-      throw Error(text);
+      throw await this.responseError(result);
     }
   }
 }

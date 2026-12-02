@@ -64,8 +64,7 @@ export default {
       const data = await result.json();
       this.data = data.Result;
     } else {
-      const text = await result.text();
-      throw Error(text);
+      throw await this.responseError(result);
     }
   },
   data() {

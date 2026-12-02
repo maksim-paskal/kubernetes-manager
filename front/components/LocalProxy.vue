@@ -97,8 +97,7 @@ export default {
 
       this.template()
     } else {
-      const text = await result.text();
-      throw Error(text);
+      throw await this.responseError(result);
     }
   },
   head() {
