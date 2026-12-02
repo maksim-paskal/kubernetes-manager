@@ -26,6 +26,8 @@ const stateFailed = 'failed'
 const stateBusy = 'busy'
 const stateSaved = 'saved'
 const stateTimeout = 3000
+const maxCanvasSide = 16384
+const maxCanvasArea = 64 * 1024 * 1024
 
 // slotText returns the text of the slot vnodes
 function slotText(vnodes) {
@@ -116,16 +118,38 @@ export default {
     async renderScreenshot() {
       // the library is loaded when the user needs it
       const { toBlob } = await import('html-to-image')
-      const blob = await toBlob(document.body, {
-        backgroundColor: '#fff',
-        // without it the icons are empty boxes, see utils/fontEmbedCSS.js
-        fontEmbedCSS: await fontEmbedCSS(),
-        filter: (node) => !(node.classList && node.classList.contains('copy-alert-buttons')),
-      })
 
-      if (!blob) throw new Error('can not make the screenshot')
+      // a canvas has a size limit (less in Safari), a long page is made smaller
+      const width = Math.max(document.body.scrollWidth, 1)
+      const height = Math.max(document.body.scrollHeight, 1)
+      const pixelRatio = Math.min(
+        window.devicePixelRatio || 1,
+        maxCanvasSide / Math.max(width, height),
+        Math.sqrt(maxCanvasArea / (width * height)),
+      )
 
-      return blob
+      const make = async (options) => {
+        const blob = await toBlob(document.body, {
+          backgroundColor: '#fff',
+          pixelRatio,
+          filter: (node) => !(node.classList && node.classList.contains('copy-alert-buttons')),
+          ...options,
+        })
+
+        if (!blob) throw new Error('the image is empty')
+
+        return blob
+      }
+
+      try {
+        // without the fonts the icons are empty boxes, see utils/fontEmbedCSS.js
+        return await make({ fontEmbedCSS: await fontEmbedCSS() })
+      } catch (e) {
+        // a screenshot without the icons is better than no screenshot
+        console.warn('can not make the screenshot, try without the fonts and with the scale 1', e)
+
+        return make({ skipFonts: true, pixelRatio: Math.min(pixelRatio, 1) })
+      }
     },
     // screenshot copies the screenshot of the page to the clipboard, so the user can paste it
     // to a chat or a ticket, when the clipboard has no images (http) the screenshot is saved to a file
@@ -146,6 +170,7 @@ export default {
             await navigator.clipboard.write([new ClipboardItem({ 'image/png': blobPromise })])
             result = stateCopied
           } catch (e) {
+            console.warn('can not copy the screenshot to the clipboard', e)
             result = stateFailed
           }
         }
@@ -155,6 +180,7 @@ export default {
           result = stateSaved
         }
       } catch (e) {
+        console.error('can not make the screenshot', e)
         result = stateFailed
       }
 
