@@ -30,6 +30,7 @@ import {
 } from 'bootstrap-vue'
 
 import CopyAlert from '~/components/CopyAlert.vue'
+import { sessionExpiredMessage } from '~/utils/sessionExpired'
 
 Vue.component('b-navbar', BNavbar)
 Vue.component('b-navbar-nav', BNavbarNav)
@@ -120,7 +121,7 @@ function installSessionExpiryHandler() {
     // do not wait for the answer, the failed request must show the error at once
     askToReload().catch(() => {})
 
-    throw new Error("Your session has expired, reload the page to log in again")
+    throw new Error(sessionExpiredMessage)
   }
 }
 
