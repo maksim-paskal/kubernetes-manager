@@ -18,6 +18,10 @@
 </template>
 <script>
 import { BAlert } from 'bootstrap-vue'
+// the library is in the main bundle (15 KB), a separate chunk can fail to load
+// (expired session, a new version of the app, a rate limit), and the screenshot is needed just
+// when something is already broken
+import { toBlob } from 'html-to-image'
 import { sessionExpiredMessage } from '~/utils/sessionExpired'
 import { fontEmbedCSS } from '~/utils/fontEmbedCSS'
 
@@ -116,9 +120,6 @@ export default {
     },
     // renderScreenshot makes the png of the current page, the buttons of the alerts are not on it
     async renderScreenshot() {
-      // the library is loaded when the user needs it
-      const { toBlob } = await import('html-to-image')
-
       // a canvas has a size limit (less in Safari), a long page is made smaller
       const width = Math.max(document.body.scrollWidth, 1)
       const height = Math.max(document.body.scrollHeight, 1)
