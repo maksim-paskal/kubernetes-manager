@@ -9,15 +9,22 @@
       <b-button variant="secondary" size="sm" :title="title" :aria-label="title" @click="copy()">
         <em :class="iconClass" aria-hidden="true" />&nbsp;{{ label }}
       </b-button>
+      <b-button variant="secondary" size="sm" :disabled="screenshotState === 'busy'" :title="screenshotTitle"
+        :aria-label="screenshotTitle" @click="screenshot()">
+        <em :class="screenshotIconClass" aria-hidden="true" />&nbsp;{{ screenshotLabel }}
+      </b-button>
     </div>
   </b-alert-base>
 </template>
 <script>
 import { BAlert } from 'bootstrap-vue'
 import { sessionExpiredMessage } from '~/utils/sessionExpired'
+import { fontEmbedCSS } from '~/utils/fontEmbedCSS'
 
 const stateCopied = 'copied'
 const stateFailed = 'failed'
+const stateBusy = 'busy'
+const stateSaved = 'saved'
 const stateTimeout = 3000
 
 // slotText returns the text of the slot vnodes
@@ -41,6 +48,8 @@ export default {
     return {
       state: '',
       stateTimer: null,
+      screenshotState: '',
+      screenshotTimer: null,
       destroyed: false,
     }
   },
@@ -66,10 +75,33 @@ export default {
 
       return 'bi bi-clipboard'
     },
+    screenshotTitle() {
+      if (this.screenshotState === stateBusy) return 'making the screenshot'
+      if (this.screenshotState === stateCopied) return 'screenshot copied, paste it with Ctrl+V'
+      if (this.screenshotState === stateSaved) return 'screenshot saved to a file, the clipboard is not available'
+      if (this.screenshotState === stateFailed) return 'screenshot failed'
+
+      return 'copy the screenshot of the page'
+    },
+    screenshotLabel() {
+      if (this.screenshotState === stateBusy) return 'Screenshot...'
+      if (this.screenshotState === stateCopied) return 'Copied'
+      if (this.screenshotState === stateSaved) return 'Saved to file'
+      if (this.screenshotState === stateFailed) return 'Screenshot failed'
+
+      return 'Screenshot'
+    },
+    screenshotIconClass() {
+      if (this.screenshotState === stateCopied || this.screenshotState === stateSaved) return 'bi bi-check-lg'
+      if (this.screenshotState === stateFailed) return 'bi bi-x-lg'
+
+      return 'bi bi-camera'
+    },
   },
   beforeDestroy() {
     this.destroyed = true
     clearTimeout(this.stateTimer)
+    clearTimeout(this.screenshotTimer)
   },
   methods: {
     // sessionExpired is true when the alert shows the error of the expired session,
@@ -79,6 +111,69 @@ export default {
     },
     reload() {
       window.location.reload()
+    },
+    // renderScreenshot makes the png of the current page, the buttons of the alerts are not on it
+    async renderScreenshot() {
+      // the library is loaded when the user needs it
+      const { toBlob } = await import('html-to-image')
+      const blob = await toBlob(document.body, {
+        backgroundColor: '#fff',
+        // without it the icons are empty boxes, see utils/fontEmbedCSS.js
+        fontEmbedCSS: await fontEmbedCSS(),
+        filter: (node) => !(node.classList && node.classList.contains('copy-alert-buttons')),
+      })
+
+      if (!blob) throw new Error('can not make the screenshot')
+
+      return blob
+    },
+    // screenshot copies the screenshot of the page to the clipboard, so the user can paste it
+    // to a chat or a ticket, when the clipboard has no images (http) the screenshot is saved to a file
+    async screenshot() {
+      if (this.screenshotState === stateBusy) return
+
+      this.screenshotState = stateBusy
+      clearTimeout(this.screenshotTimer)
+
+      // the clipboard is written in the click handler with a promise of the image,
+      // browsers (Safari) do not allow to write it after a long wait
+      const blobPromise = this.renderScreenshot()
+      let result = stateFailed
+
+      try {
+        if (navigator.clipboard && navigator.clipboard.write && typeof ClipboardItem !== 'undefined') {
+          try {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blobPromise })])
+            result = stateCopied
+          } catch (e) {
+            result = stateFailed
+          }
+        }
+
+        if (result !== stateCopied) {
+          this.saveScreenshot(await blobPromise)
+          result = stateSaved
+        }
+      } catch (e) {
+        result = stateFailed
+      }
+
+      // the alert can be removed while the screenshot is made
+      if (this.destroyed) return
+
+      this.screenshotState = result
+      this.screenshotTimer = setTimeout(() => {
+        this.screenshotState = ''
+      }, stateTimeout)
+    },
+    saveScreenshot(blob) {
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.download = `screenshot-${new Date().toISOString().replace(/\.\d+Z$/, '').replace(/:/g, '-')}.png`
+      link.href = url
+      link.click()
+
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
     },
     async copy() {
       const text = this.$refs.content.textContent.trim()
