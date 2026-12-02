@@ -61,6 +61,70 @@ Vue.use(FormCheckboxPlugin)
 
 const KubernetesManager = "kubernetes-manager"
 
+// sessionExpiredAsked is set when the user was asked to reload the page,
+// several requests fail together, so the question is shown once per page load
+let sessionExpiredAsked = false
+
+// askToReload asks the user to reload the page, the reload goes through oauth2-proxy,
+// which asks the user to log in again. The page is not reloaded without the answer,
+// the reload drops the input of the user.
+async function askToReload() {
+  if (sessionExpiredAsked) {
+    return
+  }
+
+  sessionExpiredAsked = true
+
+  const message = "Your session has expired. Reload the page to log in again?"
+
+  let reload = false
+  if (window.$nuxt && window.$nuxt.$bvModal) {
+    reload = await window.$nuxt.$bvModal.msgBoxConfirm(message, {
+      title: "Session expired",
+      okTitle: "Reload",
+      cancelTitle: "Not now",
+    })
+  } else {
+    reload = window.confirm(message)
+  }
+
+  if (reload) {
+    window.location.reload()
+  }
+}
+
+// installSessionExpiryHandler asks the user to reload the page when a same-origin request is answered with
+// a redirect or with 401.
+// oauth2-proxy answers an expired session with 302 to /oauth2/start, and the browser cannot follow
+// the redirect to the identity provider (cross-origin, no CORS), so fetch fails with "Failed to fetch".
+// redirect: "manual" makes the browser return the redirect instead, as an opaqueredirect response.
+function installSessionExpiryHandler() {
+  if (typeof window === "undefined" || typeof window.fetch !== "function") {
+    return
+  }
+
+  const originalFetch = window.fetch.bind(window)
+
+  window.fetch = async (input, init = {}) => {
+    const url = new URL(typeof Request !== "undefined" && input instanceof Request ? input.url : String(input), window.location.href)
+    if (url.origin !== window.location.origin) {
+      return originalFetch(input, init)
+    }
+
+    const response = await originalFetch(input, { redirect: "manual", ...init })
+    if (response.type !== "opaqueredirect" && response.status !== 401) {
+      return response
+    }
+
+    // do not wait for the answer, the failed request must show the error at once
+    askToReload().catch(() => {})
+
+    throw new Error("Your session has expired, reload the page to log in again")
+  }
+}
+
+installSessionExpiryHandler()
+
 Vue.mixin({
   data() {
     return {
