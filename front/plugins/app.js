@@ -114,13 +114,16 @@ function installSessionExpiryHandler() {
       return originalFetch(input, init)
     }
 
-    const response = await originalFetch(input, { redirect: "manual", ...init })
-    if (response.type !== "opaqueredirect" && response.status !== 401) {
-      const isRequest = typeof Request !== "undefined" && input instanceof Request
+    // only the api answers an expired session with a redirect or 401, other same-origin requests
+    // (report files, for example) keep the browser behaviour
+    const apiRequest = url.pathname.startsWith("/api/")
+    const response = await originalFetch(input, apiRequest ? { redirect: "manual", ...init } : init)
 
-      // the error of the response shows the request, see responseError
-      rememberRequest(response, (init.method || (isRequest ? input.method : "GET")).toUpperCase(), url, init.body)
+    const isRequest = typeof Request !== "undefined" && input instanceof Request
+    // the error of the response shows the request, see responseError
+    rememberRequest(response, (init.method || (isRequest ? input.method : "GET")).toUpperCase(), url, init.body)
 
+    if (!apiRequest || (response.type !== "opaqueredirect" && response.status !== 401)) {
       return response
     }
 

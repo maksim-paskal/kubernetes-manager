@@ -39,7 +39,8 @@ async function ruleCSS(rule) {
     return `@font-face { ${props.join(' ')} src: url("${dataURL}")${format}; }`
   }
 
-  return ''
+  // null: no source of the font can be loaded
+  return null
 }
 
 let cached = null
@@ -64,11 +65,15 @@ export async function fontEmbedCSS() {
     }
   }
 
-  try {
-    cached = (await Promise.all(rules.map(ruleCSS))).join('\n')
-  } catch (e) {
-    return undefined
-  }
+  // one font that fails must not drop the others, so the icons of the other fonts are still embedded
+  const results = await Promise.all(rules.map((rule) => ruleCSS(rule).catch(() => null)))
+  const css = results.filter(Boolean).join('\n')
 
-  return cached
+  // nothing is embedded, html-to-image then tries itself
+  if (!css) return undefined
+
+  // a font that failed is tried again on the next screenshot, so only a complete result is cached
+  if (results.every(Boolean)) cached = css
+
+  return css
 }

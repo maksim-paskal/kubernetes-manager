@@ -2,14 +2,21 @@
 // the endpoint, the query and the body, and the user can send them to a developer
 
 const maxBodySize = 1000
-// the values of these fields are not shown in the error
-const secretKey = /pass|token|secret|key|auth|cookie/i
+// the values of the fields with these names are not shown in the error
+const secretKey = /pass|token|secret|auth|cookie|api[-_]?key|private[-_]?key|access[-_]?key/i
+// name=value pairs of a query or of a form body
+const formPair = /([^&=?#\s]+)=([^&\s]*)/g
 
 const requests = new WeakMap()
 
 // rememberRequest is called for every same-origin response, url is a URL object
 export function rememberRequest(response, method, url, body) {
   requests.set(response, { method, url, body })
+}
+
+// redactForm hides the values of the secret fields in a query or a form body
+function redactForm(text) {
+  return text.replace(formPair, (pair, name) => (secretKey.test(name) ? `${name}=***` : pair))
 }
 
 function hideSecrets(value) {
@@ -31,12 +38,12 @@ function hideSecrets(value) {
 function bodyText(body) {
   if (typeof body !== 'string' || body === '') return ''
 
-  let text = body
+  let text = redactForm(body)
 
   try {
     text = JSON.stringify(hideSecrets(JSON.parse(body)))
   } catch (e) {
-    // not a json, a form or a text
+    // not a json, the form redaction above is used
   }
 
   return text.length > maxBodySize ? `${text.slice(0, maxBodySize)}... (${text.length} bytes)` : text
@@ -50,7 +57,7 @@ export function requestDetails(response) {
 
   const lines = [`request: ${request.method} ${request.url.pathname}`]
 
-  const query = request.url.search.replace(/^\?/, '')
+  const query = redactForm(request.url.search.replace(/^\?/, ''))
   if (query) lines.push(`query: ${query}`)
 
   const body = bodyText(request.body)
