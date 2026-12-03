@@ -107,8 +107,7 @@ export default {
     if (result.ok) {
       this.data = await result.json();
     } else {
-      const text = await result.text();
-      throw Error(text);
+      throw await this.responseError(result);
     }
   },
   methods: {

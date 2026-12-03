@@ -3,7 +3,6 @@ import Vue from 'vue'
 import {
   BNavbar,
   BNavbarNav,
-  BAlert,
   BFormInput,
   BTable,
   BButton,
@@ -30,9 +29,13 @@ import {
   BLink
 } from 'bootstrap-vue'
 
+import CopyAlert from '~/components/CopyAlert.vue'
+import { sessionExpiredMessage } from '~/utils/sessionExpired'
+import { rememberRequest, requestDetails } from '~/utils/requestDetails'
+
 Vue.component('b-navbar', BNavbar)
 Vue.component('b-navbar-nav', BNavbarNav)
-Vue.component('b-alert', BAlert)
+Vue.component('b-alert', CopyAlert)
 Vue.component('b-form-input', BFormInput)
 Vue.component('b-table', BTable)
 Vue.component('b-button', BButton)
@@ -111,15 +114,23 @@ function installSessionExpiryHandler() {
       return originalFetch(input, init)
     }
 
-    const response = await originalFetch(input, { redirect: "manual", ...init })
-    if (response.type !== "opaqueredirect" && response.status !== 401) {
+    // only the api answers an expired session with a redirect or 401, other same-origin requests
+    // (report files, for example) keep the browser behaviour
+    const apiRequest = url.pathname.startsWith("/api/")
+    const response = await originalFetch(input, apiRequest ? { redirect: "manual", ...init } : init)
+
+    const isRequest = typeof Request !== "undefined" && input instanceof Request
+    // the error of the response shows the request, see responseError
+    rememberRequest(response, (init.method || (isRequest ? input.method : "GET")).toUpperCase(), url, init.body)
+
+    if (!apiRequest || (response.type !== "opaqueredirect" && response.status !== 401)) {
       return response
     }
 
     // do not wait for the answer, the failed request must show the error at once
     askToReload().catch(() => {})
 
-    throw new Error("Your session has expired, reload the page to log in again")
+    throw new Error(sessionExpiredMessage)
   }
 }
 
@@ -178,6 +189,21 @@ Vue.mixin({
 
       return ""
     },
+    // responseError makes an error from a failed fetch response,
+    // the message is the text, an empty line, "x-request-id: <id>" (only if the header exists),
+    // "request: <method> <path>", "query: <query>" and "body: <body>" (only if they exist, see
+    // utils/requestDetails.js) and "date: <time>" on the last line, the time of the error is in UTC,
+    // so the user can send it to support and the request can be found in the logs
+    async responseError(response) {
+      const time = new Date().toISOString().replace(/\.\d+Z$/, "")
+      const text = (await response.text()).trim()
+      const requestID = response.headers.get("x-request-id")
+
+      const details = [...requestDetails(response), `date: ${time}`]
+      if (requestID) details.unshift(`x-request-id: ${requestID}`)
+
+      return Error(`${text}\n\n${details.join("\n")}`)
+    },
     async loadUser() {
       try {
         const info = await fetch("/api/whoami");
@@ -185,7 +211,7 @@ Vue.mixin({
           const data = await info.json();
           this.$store.commit("setUser", { user: data.Result.Name, email: data.Result.Email });
         } else {
-          throw Error(await info.text());
+          throw await this.responseError(info);
         }
       } catch (e) {
         this.errorText = e.message
@@ -198,7 +224,7 @@ Vue.mixin({
           const data = await info.json();
           this.$store.commit("setEnvironment", data.Result);
         } else {
-          throw Error(await info.text());
+          throw await this.responseError(info);
         }
       } catch (e) {
         this.errorText = e.message
@@ -211,7 +237,7 @@ Vue.mixin({
           const data = await config.json()
           this.$store.commit("setConfig", data.Result)
         } else {
-          throw Error(await config.text())
+          throw await this.responseError(config)
         }
       } catch (e) {
         this.errorText = e.message
@@ -246,7 +272,7 @@ Vue.mixin({
           const resultData = await result.json()
           this.infoText = resultData.Result
         } else {
-          throw Error(await result.text())
+          throw await this.responseError(result)
         }
       } catch (e) {
         this.errorText = e.message

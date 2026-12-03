@@ -35,8 +35,7 @@ export default {
         }
       });
     } else {
-      const text = await result.text();
-      throw Error(text);
+      throw await this.responseError(result);
     }
   },
 }

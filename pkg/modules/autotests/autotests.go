@@ -66,6 +66,9 @@ var (
 const (
 	gitlabListPerPage             = 100
 	defaultGetAutotestDetailsSize = 10
+
+	// max size of the release response body that is added to the error message.
+	releaseErrorBodySize = 256
 )
 
 func (d *Details) Normalize(a *config.Autotest) error {
@@ -388,12 +391,15 @@ func getReleaseName(ctx context.Context, url string) (string, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", errors.New("error getting release name")
+		// the start of the body usually tells why the release is not available
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, releaseErrorBodySize))
+
+		return "", errors.Errorf("release url %s returned status %s: %q", url, resp.Status, strings.TrimSpace(string(body)))
 	}
 
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", errors.New("error getting response body")
+		return "", errors.Wrap(err, "error reading response body")
 	}
 
 	return string(b), nil

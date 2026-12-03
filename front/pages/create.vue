@@ -171,8 +171,7 @@ export default {
       this.clusterName = this.clusters[0];
       this.projectProfileLoaded = true;
     } else {
-      const text = await result.text();
-      throw Error(text);
+      throw await this.responseError(result);
     }
   },
   data() {

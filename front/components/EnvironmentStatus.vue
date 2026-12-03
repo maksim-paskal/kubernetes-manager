@@ -38,8 +38,7 @@ export default {
       const data = await result.json();
       this.RunningPodsCount = data.Result.PodsTotal
     } else {
-      const text = await result.text();
-      throw Error(text);
+      throw await this.responseError(result);
     }
   },
   methods: {

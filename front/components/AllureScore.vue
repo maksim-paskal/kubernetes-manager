@@ -120,8 +120,7 @@ export default {
         this.testStyle = "font-size: 50pt";
       }
     } else {
-      const text = await result.text();
-      throw Error(text);
+      throw await this.responseError(result);
     }
   }
 }
