@@ -22,7 +22,7 @@
     "bootstrap": "5.3.3",
     "bootstrap-icons": "1.11.3",
     "bootstrap-vue": "2.23.1",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.0",
     "html-to-image": "1.11.13",
     "nuxt": "2.18.1",
     "vue": "2.7.16"
