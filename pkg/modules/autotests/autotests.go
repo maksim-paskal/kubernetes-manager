@@ -50,6 +50,8 @@ const (
 	envNameOwner     string = "OWNER"
 	envNameRelease   string = "RELEASE"
 	envNameNamespace string = "TEST_NAMESPACE"
+	// set only by the "rerun failed tests" action, the file with the tests to run.
+	envNameRerunFile string = "AUTOTEST_XML_FILE"
 
 	pipelineStatusSuccess string = "success"
 	pipelineStatusRunning string = "running"
@@ -61,6 +63,7 @@ const (
 var (
 	errNotFound          = errors.New("for this environment autotests is not configured")
 	errPipelineIsRunning = errors.New("you must stop the current pipeline before starting a new one")
+	errRerunIsRunning    = errors.New("rerun of failed tests is already running or waiting to start, you must stop it before starting a new one")
 )
 
 const (
@@ -170,6 +173,10 @@ func GetAutotestDetails(ctx context.Context, environment *api.Environment, size 
 
 		for _, pipelineVariable := range pipelineVariables {
 			item.PipelineEnv[pipelineVariable.Key] = pipelineVariable.Value
+
+			if isRerunVariable(pipelineVariable) {
+				item.IsRerun = true
+			}
 
 			switch pipelineVariable.Key {
 			case envNameTest:
@@ -291,11 +298,8 @@ func StartAutotest(ctx context.Context, input *StartAutotestInput) error {
 			return errors.Wrap(err, "error getting environment details")
 		}
 
-		for _, pipeline := range details.Pipelines {
-			if pipeline.Test == input.Test &&
-				(pipeline.Status == pipelineStatusRunning || pipeline.Status == pipelineStatusPending) {
-				return errPipelineIsRunning
-			}
+		if err := checkRunningPipelines(details.Pipelines, input); err != nil {
+			return err
 		}
 	}
 
@@ -361,6 +365,58 @@ func StartAutotest(ctx context.Context, input *StartAutotestInput) error {
 	)
 	if err != nil {
 		return errors.Wrap(err, "can not create pipeline")
+	}
+
+	return nil
+}
+
+// isRerun returns true for the "rerun failed tests" action.
+func (s *StartAutotestInput) isRerun() bool {
+	_, ok := s.ExtraEnv[envNameRerunFile+pipelineEnvSuffixFile]
+
+	return ok
+}
+
+// isPipelineActive returns true for a not finished pipeline,
+// a just created pipeline is not running or pending yet, but already takes a place.
+// isRerunVariable reports whether the pipeline variable marks a rerun of failed tests.
+//
+// A rerun sends the test suite xml as a file variable, but the custom run form has the same variable
+// name with a path to the xml in the repository (for example xml/fast.xml) as a usual env variable,
+// so the variable type must be checked, not only the name.
+func isRerunVariable(variable *gitlab.PipelineVariable) bool {
+	return variable.Key == envNameRerunFile && variable.VariableType == gitlab.FileVariableType
+}
+
+func isPipelineActive(pipeline *types.AutotestPipeline) bool {
+	switch pipeline.Status {
+	case "created", "waiting_for_resource", "preparing", "scheduled", pipelineStatusPending, pipelineStatusRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// checkRunningPipelines returns an error if the new pipeline can not be started now.
+//
+// A usual pipeline is blocked by any active pipeline of the same test.
+// A rerun of failed tests is allowed to run next to other pipelines of the same test (for example
+// a custom run), but only one rerun at a time, to not overload the cluster.
+func checkRunningPipelines(pipelines []*types.AutotestPipeline, input *StartAutotestInput) error {
+	rerun := input.isRerun()
+
+	for _, pipeline := range pipelines {
+		if pipeline.Test != input.Test || !isPipelineActive(pipeline) {
+			continue
+		}
+
+		if !rerun {
+			return errPipelineIsRunning
+		}
+
+		if pipeline.IsRerun {
+			return errRerunIsRunning
+		}
 	}
 
 	return nil
