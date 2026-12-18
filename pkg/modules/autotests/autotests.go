@@ -334,7 +334,7 @@ func StartAutotest(ctx context.Context, input *StartAutotestInput) error {
 		variable := &gitlab.PipelineVariableOptions{
 			Key:          new(key),
 			Value:        new(value),
-			VariableType: gitlab.Ptr(gitlab.EnvVariableType),
+			VariableType: new(gitlab.EnvVariableType),
 		}
 
 		// for scenarios with @FILE in the end of key
@@ -345,7 +345,7 @@ func StartAutotest(ctx context.Context, input *StartAutotestInput) error {
 		// and variable type will be set to file
 		if before, ok := strings.CutSuffix(key, pipelineEnvSuffixFile); ok {
 			variable.Key = new(before)
-			variable.VariableType = gitlab.Ptr(gitlab.FileVariableType)
+			variable.VariableType = new(gitlab.FileVariableType)
 		}
 
 		variables = append(variables, variable)

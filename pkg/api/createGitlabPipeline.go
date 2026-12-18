@@ -95,19 +95,19 @@ func (e *Environment) CreateGitlabPipeline(ctx context.Context, input *CreateGit
 	variables = append(variables, &gitlab.PipelineVariableOptions{
 		Key:          new(string(input.Operation)),
 		Value:        new("true"),
-		VariableType: gitlab.Ptr(gitlab.EnvVariableType),
+		VariableType: new(gitlab.EnvVariableType),
 	})
 
 	variables = append(variables, &gitlab.PipelineVariableOptions{
 		Key:          new(gitlabNamespaceKey),
 		Value:        new(e.Namespace),
-		VariableType: gitlab.Ptr(gitlab.EnvVariableType),
+		VariableType: new(gitlab.EnvVariableType),
 	})
 
 	variables = append(variables, &gitlab.PipelineVariableOptions{
 		Key:          new(gitlabClusterKey),
 		Value:        new(e.Cluster),
-		VariableType: gitlab.Ptr(gitlab.EnvVariableType),
+		VariableType: new(gitlab.EnvVariableType),
 	})
 
 	if projectProfile := e.getProjectProfile(); projectProfile != nil {
@@ -115,7 +115,7 @@ func (e *Environment) CreateGitlabPipeline(ctx context.Context, input *CreateGit
 			variables = append(variables, &gitlab.PipelineVariableOptions{
 				Key:          new(key),
 				Value:        new(value),
-				VariableType: gitlab.Ptr(gitlab.EnvVariableType),
+				VariableType: new(gitlab.EnvVariableType),
 			})
 		}
 	}
@@ -125,7 +125,7 @@ func (e *Environment) CreateGitlabPipeline(ctx context.Context, input *CreateGit
 			variables = append(variables, &gitlab.PipelineVariableOptions{
 				Key:          new(key),
 				Value:        new(value),
-				VariableType: gitlab.Ptr(gitlab.EnvVariableType),
+				VariableType: new(gitlab.EnvVariableType),
 			})
 		}
 	}
@@ -147,7 +147,7 @@ func (e *Environment) CreateGitlabPipeline(ctx context.Context, input *CreateGit
 		variables = append(variables, &gitlab.PipelineVariableOptions{
 			Key:          new(keyFormatted),
 			Value:        new(value),
-			VariableType: gitlab.Ptr(gitlab.EnvVariableType),
+			VariableType: new(gitlab.EnvVariableType),
 		})
 	}
 
@@ -155,7 +155,7 @@ func (e *Environment) CreateGitlabPipeline(ctx context.Context, input *CreateGit
 		variables = append(variables, &gitlab.PipelineVariableOptions{
 			Key:          new(gitlabVariablePrefix + "USER"),
 			Value:        new(currentUser.Name),
-			VariableType: gitlab.Ptr(gitlab.EnvVariableType),
+			VariableType: new(gitlab.EnvVariableType),
 		})
 	}
 
