@@ -14,7 +14,6 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -47,7 +46,7 @@ func podsServer(t *testing.T, steps []*types.PodsInfo) (*Client, *atomic.Int32) 
 			return
 		}
 
-		_ = json.NewEncoder(w).Encode(map[string]any{"Result": steps[step]})
+		writeJSON(t, w, map[string]any{"Result": steps[step]})
 	}))
 	t.Cleanup(server.Close)
 

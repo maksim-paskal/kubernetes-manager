@@ -58,11 +58,11 @@ func TestDeployServices(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/cluster:namespace/info":
-					_ = json.NewEncoder(w).Encode(map[string]any{"Result": types.Environment{ID: "cluster:namespace", Namespace: "namespace"}})
+					writeJSON(t, w, map[string]any{"Result": types.Environment{ID: "cluster:namespace", Namespace: "namespace"}})
 
 					return
 				case "/api/external-services":
-					_ = json.NewEncoder(w).Encode(map[string]any{"Result": []Service{{ProjectID: 12}, {ProjectID: 15}}})
+					writeJSON(t, w, map[string]any{"Result": []Service{{ProjectID: 12}, {ProjectID: 15}}})
 
 					return
 				}
