@@ -24,6 +24,15 @@ import (
 	"time"
 )
 
+// writeJSON writes the test server response, the failed write is reported to the test.
+func writeJSON(t *testing.T, w http.ResponseWriter, value any) {
+	t.Helper()
+
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		t.Errorf("error writing response: %v", err)
+	}
+}
+
 func TestParseServiceRef(t *testing.T) {
 	t.Parallel()
 
@@ -189,7 +198,7 @@ func TestWarningIsPrintedToStderr(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				warning := tt.warnings[calls.Add(1)-1]
 
-				_ = json.NewEncoder(w).Encode(map[string]any{"Warning": warning, "Result": []string{"main"}})
+				writeJSON(t, w, map[string]any{"Warning": warning, "Result": []string{"main"}})
 			}))
 			defer server.Close()
 

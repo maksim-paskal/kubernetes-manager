@@ -14,7 +14,6 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -201,7 +200,7 @@ func TestGetServicesStatus(t *testing.T) {
 			return
 		}
 
-		_ = json.NewEncoder(w).Encode(map[string]any{"Result": result})
+		writeJSON(t, w, map[string]any{"Result": result})
 	}))
 	t.Cleanup(server.Close)
 

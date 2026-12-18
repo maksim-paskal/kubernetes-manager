@@ -14,7 +14,6 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -30,7 +29,7 @@ func TestConcurrentRequests(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(1200 * time.Millisecond)
 
-		_ = json.NewEncoder(w).Encode(map[string]any{"Result": map[string]any{"PodsTotal": 1, "PodsReady": 1}})
+		writeJSON(t, w, map[string]any{"Result": map[string]any{"PodsTotal": 1, "PodsReady": 1}})
 	}))
 	t.Cleanup(server.Close)
 
