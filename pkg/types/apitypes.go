@@ -296,6 +296,8 @@ type AutotestPipeline struct {
 	Test                 string
 	TestNamespace        string
 	PipelineEnv          map[string]string
+	// IsRerun is true for a rerun of failed tests, it has the test suite xml as a file pipeline variable.
+	IsRerun bool
 }
 
 // AutotestAction is a test that can be started in the environment.
