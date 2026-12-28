@@ -88,7 +88,7 @@ func (e *Environment) ScaleNamespace(ctx context.Context, replicas int32) error 
 	})
 
 	if len(syncErrorsResult) > 0 {
-		return errors.Errorf("errors: %+v", syncErrorsResult)
+		return errors.Errorf("errors: %v", syncErrorsResult)
 	}
 
 	if replicas == 0 {

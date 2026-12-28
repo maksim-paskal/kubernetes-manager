@@ -40,6 +40,9 @@ const (
 	EventPrestop Event = "prestop"
 	// user reschedule scaledown environment.
 	EventScaledownDelayed Event = "scaledown-delayed"
+	// user start of environment failed (for example database was not started),
+	// message reason contains the error.
+	EventStartFailed Event = "start-failed"
 )
 
 type WebhookMessage struct {

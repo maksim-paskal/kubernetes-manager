@@ -15,12 +15,21 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
 
 	"github.com/maksim-paskal/kubernetes-manager/pkg/telemetry"
 	"github.com/maksim-paskal/kubernetes-manager/pkg/types"
 	"github.com/maksim-paskal/kubernetes-manager/pkg/webhook"
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
+)
+
+const (
+	startFailedNotifyTimeout   = 30 * time.Second
+	startFailedReasonMaxLength = 1000
 )
 
 // ScaleALL scale namespace and process webhooks.
@@ -73,19 +82,23 @@ func (e *Environment) ScaleALL(ctx context.Context, replicas int32) error {
 	result := Result{}
 	hasError := false
 
-	err := <-processWebhook
-	if err != nil {
+	webhookErr := <-processWebhook
+	if webhookErr != nil {
 		hasError = true
-		result.ErrProcessWebhook = err.Error()
+		result.ErrProcessWebhook = webhookErr.Error()
 	}
 
-	err = <-processScale
-	if err != nil {
+	scaleErr := <-processScale
+	if scaleErr != nil {
 		hasError = true
-		result.ErrProcessScale = err.Error()
+		result.ErrProcessScale = scaleErr.Error()
 	}
 
 	if hasError {
+		if replicas > 0 {
+			e.notifyStartFailed(ctx, startFailures(webhookErr, scaleErr))
+		}
+
 		resultText, err := json.Marshal(result)
 		if err != nil {
 			log.WithError(err).Error("error while marshaling result")
@@ -95,4 +108,86 @@ func (e *Environment) ScaleALL(ctx context.Context, replicas int32) error {
 	}
 
 	return nil
+}
+
+// startFailures returns errors that mean that environment was not started correctly.
+// Errors of webhooks that only notify users (slack) are not start failures.
+func startFailures(webhookErr error, scaleErr error) []error {
+	failures := make([]error, 0)
+
+	if scaleErr != nil {
+		failures = append(failures, scaleErr)
+	}
+
+	var eventErr *webhook.EventError
+
+	switch {
+	case webhookErr == nil:
+	case errors.As(webhookErr, &eventErr):
+		for _, providerErr := range eventErr.Errors {
+			if !providerErr.IsNotification() {
+				failures = append(failures, providerErr)
+			}
+		}
+	default:
+		failures = append(failures, webhookErr)
+	}
+
+	return failures
+}
+
+// notifyStartFailed sends webhook event to notify users (for example in slack) that environment was not started correctly,
+// start is running in background and user does not see the error.
+func (e *Environment) notifyStartFailed(ctx context.Context, failures []error) {
+	if len(failures) == 0 {
+		return
+	}
+
+	// ctx is usually already expired when start was failed by timeout
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startFailedNotifyTimeout)
+	defer cancel()
+
+	eventMessage := e.NewWebhookMessage(types.EventStartFailed)
+	eventMessage.Reason = startFailedReason(failures)
+	eventMessage.Properties["slackEmoji"] = ":x:"
+
+	err := webhook.NewEvent(ctx, eventMessage)
+	if err != nil {
+		log.WithError(err).Error("error while sending start-failed event")
+	}
+}
+
+var urlRegexp = regexp.MustCompile(`https?://[^\s"']+`)
+
+// reasonSanitizer makes text safe to use inside json string in webhook templates.
+var reasonSanitizer = strings.NewReplacer("\r\n", "; ", "\n", "; ", "\r", " ", "\t", " ", `"`, "'", `\`, "/")
+
+// startFailedReason returns short single line text with errors,
+// urls are removed because they can contain secrets, quotes and control characters are removed
+// to reduce the risk of invalid json for webhooks that use Reason without escaping (toJson is still recommended).
+func startFailedReason(failures []error) string {
+	messages := make([]string, 0, len(failures))
+
+	for _, err := range failures {
+		messages = append(messages, err.Error())
+	}
+
+	reason := reasonSanitizer.Replace(urlRegexp.ReplaceAllString("Start failed: "+strings.Join(messages, "; "), "<url>"))
+	reason = strings.Map(replaceControlRune, reason)
+
+	// do not send too long messages to webhooks
+	if runes := []rune(reason); len(runes) > startFailedReasonMaxLength {
+		reason = string(runes[:startFailedReasonMaxLength]) + "..."
+	}
+
+	return reason
+}
+
+// replaceControlRune replaces control characters and unicode line separators with space.
+func replaceControlRune(r rune) rune {
+	if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+		return ' '
+	}
+
+	return r
 }

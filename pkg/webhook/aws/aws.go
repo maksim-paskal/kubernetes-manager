@@ -15,7 +15,11 @@ package aws
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"os"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -23,14 +27,44 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
+	rdstypes "github.com/aws/aws-sdk-go-v2/service/rds/types"
 	"github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi"
 	rgtypes "github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi/types"
+	"github.com/aws/smithy-go"
+	"github.com/maksim-paskal/kubernetes-manager/pkg/client"
 	"github.com/maksim-paskal/kubernetes-manager/pkg/config"
 	"github.com/maksim-paskal/kubernetes-manager/pkg/telemetry"
 	"github.com/maksim-paskal/kubernetes-manager/pkg/types"
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+const (
+	statusAvailable                                    = "available"
+	statusStopped                                      = "stopped"
+	statusStopping                                     = "stopping"
+	statusInaccessibleEncryptionCredentialsRecoverable = "inaccessible-encryption-credentials-recoverable"
+)
+
+const (
+	// delay between attempts to start resource when AWS can not start it right now.
+	startRetryDelay = 20 * time.Second
+	// max time to wait for AWS capacity, it must be less than the timeout of start operation.
+	startRetryMaxDuration = 4 * time.Minute
+
+	errCodeInsufficientInstanceCapacity = "InsufficientInstanceCapacity"
+)
+
+var errNoResources = errors.New("no instances or databases found by tags")
+
+// retryPolicy defines how long and how often to retry the start of resource.
+type retryPolicy struct {
+	Delay       time.Duration
+	MaxDuration time.Duration
+}
+
+var defaultRetryPolicy = retryPolicy{Delay: startRetryDelay, MaxDuration: startRetryMaxDuration}
 
 type providerConfig struct {
 	AccessKeyID     string
@@ -108,50 +142,59 @@ func (provider *Provider) Process(ctx context.Context) error {
 		return nil
 	}
 
-	processInstances := make(chan error)
-	processDatabases := make(chan error)
+	type processResult struct {
+		found int
+		err   error
+	}
+
+	processInstances := make(chan processResult, 1)
+	processDatabases := make(chan processResult, 1)
 
 	go func() {
-		processInstances <- provider.processInstances(ctx)
+		found, err := provider.processInstances(ctx)
+		processInstances <- processResult{found: found, err: err}
 	}()
 
 	go func() {
-		processDatabases <- provider.processDatabases(ctx)
+		found, err := provider.processDatabases(ctx)
+		processDatabases <- processResult{found: found, err: err}
 	}()
 
-	type Result struct {
-		ErrProcessInstances string
-		ErrProcessDatases   string
+	errs := make([]error, 0, 3) //nolint:mnd
+	found := 0
+
+	instancesResult := <-processInstances
+	if instancesResult.err != nil {
+		errs = append(errs, errors.Wrap(instancesResult.err, "instances"))
 	}
 
-	result := Result{}
-	hasError := false
+	found += instancesResult.found
 
-	err := <-processInstances
-	if err != nil {
-		hasError = true
-		result.ErrProcessInstances = err.Error()
+	databasesResult := <-processDatabases
+	if databasesResult.err != nil {
+		errs = append(errs, errors.Wrap(databasesResult.err, "databases"))
 	}
 
-	err = <-processDatabases
-	if err != nil {
-		hasError = true
-		result.ErrProcessDatases = err.Error()
+	found += databasesResult.found
+
+	// namespace can have only instances or only databases, but if nothing was found
+	// (for example tags are not valid) nothing is managed
+	if found == 0 && len(errs) == 0 {
+		errs = append(errs, errNoResources)
 	}
 
-	if hasError {
-		resultText, err := json.Marshal(result)
-		if err != nil {
-			log.WithError(err).Error("error while marshaling result")
-		}
-
-		return errors.New(string(resultText))
-	}
-
-	return nil
+	// join errors with new line to have readable message
+	return stderrors.Join(errs...)
 }
 
-func (provider *Provider) processInstances(ctx context.Context) error {
+// ec2Client is a subset of ec2.Client used to start and stop instances.
+type ec2Client interface {
+	StartInstances(ctx context.Context, params *ec2.StartInstancesInput, optFns ...func(*ec2.Options)) (*ec2.StartInstancesOutput, error)
+	StopInstances(ctx context.Context, params *ec2.StopInstancesInput, optFns ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error)
+}
+
+// processInstances starts or stops instances, returns count of found instances.
+func (provider *Provider) processInstances(ctx context.Context) (int, error) {
 	ctx, span := telemetry.Start(ctx, "webhook.aws.processInstances")
 	defer span.End()
 
@@ -178,11 +221,7 @@ func (provider *Provider) processInstances(ctx context.Context) error {
 
 	resp, err := svc.DescribeInstances(ctx, params)
 	if err != nil {
-		return errors.Wrap(err, "error while getting instances")
-	}
-
-	if len(resp.Reservations) == 0 {
-		return errors.New("reservations not found")
+		return 0, errors.Wrap(err, "error while getting instances")
 	}
 
 	instances := make([]string, 0)
@@ -196,39 +235,171 @@ func (provider *Provider) processInstances(ctx context.Context) error {
 		}
 	}
 
+	// namespace may have only databases, it is not an error (Process checks that something was found)
 	if len(instances) == 0 {
-		return errors.New("instances not found")
+		log.Debug("instances not found")
+
+		return 0, nil
 	}
 
 	switch provider.message.Event { //nolint:exhaustive
 	case types.EventStart:
-		result, err := svc.StartInstances(ctx, &ec2.StartInstancesInput{
-			DryRun:      new(false),
-			InstanceIds: instances,
-		})
-		if err != nil {
-			return errors.Wrap(err, "error while starting database")
-		}
-
-		log.Debug(result)
+		err = startInstances(ctx, svc, instances, defaultRetryPolicy, provider.startIsStillWanted)
 	case types.EventStop:
-		result, err := svc.StopInstances(ctx, &ec2.StopInstancesInput{
+		_, err = svc.StopInstances(ctx, &ec2.StopInstancesInput{
 			DryRun:      new(false),
 			InstanceIds: instances,
 		})
 		if err != nil {
-			return errors.Wrap(err, "error while stoping database")
+			err = errors.Wrap(err, "error while stopping instances")
 		}
-
-		log.Debug(result)
 	default:
 		log.Warn("unknown event " + provider.message.Event)
 	}
 
-	return nil
+	return len(instances), err
 }
 
-func (provider *Provider) processDatabases(ctx context.Context) error {
+// startInstances starts instances and retries while AWS has no capacity to start them.
+func startInstances(ctx context.Context, svc ec2Client, instances []string, policy retryPolicy, stillWanted func(context.Context) bool) error {
+	return retryUntilDone(ctx, "instances", policy, stillWanted, func(ctx context.Context) (string, error) {
+		_, err := svc.StartInstances(ctx, &ec2.StartInstancesInput{
+			DryRun:      new(false),
+			InstanceIds: instances,
+		})
+		if err != nil {
+			var apiErr smithy.APIError
+			if errors.As(err, &apiErr) && apiErr.ErrorCode() == errCodeInsufficientInstanceCapacity {
+				return err.Error(), nil
+			}
+
+			return "", errors.Wrap(err, "error while starting instances")
+		}
+
+		return "", nil
+	})
+}
+
+// number of consecutive checks that must say "not wanted" to stop retries,
+// one check can be wrong while the namespace is still scaling up after the start request.
+const pausedChecksToStopRetries = 2
+
+// retryUntilDone calls attempt until it returns empty retry reason or error.
+// Not empty retry reason means that attempt must be repeated later (for example AWS has no capacity now).
+// Retries are stopped by ctx, by policy.MaxDuration and when stillWanted returns false
+// several times in a row (for example environment was paused while waiting for capacity).
+func retryUntilDone(
+	ctx context.Context,
+	name string,
+	policy retryPolicy,
+	stillWanted func(context.Context) bool,
+	attempt func(context.Context) (string, error),
+) error {
+	ctx, cancel := context.WithTimeout(ctx, policy.MaxDuration)
+	defer cancel()
+
+	log := log.WithField("resource", name)
+
+	// reason of the previous attempt
+	lastReason := ""
+
+	for attemptNumber := 1; ; attemptNumber++ {
+		retryReason, err := attempt(ctx)
+		if err != nil {
+			// time is over during the attempt, the reason why we were waiting is more useful than "context deadline exceeded"
+			if ctx.Err() != nil && len(lastReason) > 0 {
+				return errors.Wrap(stderrors.Join(err, errors.New(lastReason)), "not started")
+			}
+
+			return err
+		}
+
+		if len(retryReason) == 0 {
+			return nil
+		}
+
+		lastReason = retryReason
+
+		log.Warnf("can not start now (attempt %d): %s, will retry in %s", attemptNumber, retryReason, policy.Delay)
+
+		// wait before the next attempt, while the environment is not wanted nothing is started:
+		// the check is repeated after the delay and the start is canceled when it fails several times in a row
+		notWanted := 0
+
+		for {
+			select {
+			case <-ctx.Done():
+				return errors.Wrap(stderrors.Join(ctx.Err(), errors.New(retryReason)), "not started")
+			case <-time.After(policy.Delay):
+			}
+
+			if stillWanted == nil || stillWanted(ctx) {
+				break
+			}
+
+			notWanted++
+
+			if notWanted >= pausedChecksToStopRetries {
+				log.Warn("environment is paused, database start is canceled")
+
+				return nil
+			}
+		}
+	}
+}
+
+// startIsStillWanted checks that namespace is not paused after the start was requested:
+// paused namespace has all deployments and statefulsets scaled to zero.
+// It returns true if it is not possible to check.
+func (provider *Provider) startIsStillWanted(ctx context.Context) bool {
+	clientset, err := client.GetClientset(provider.message.Cluster)
+	if err != nil {
+		log.WithError(err).Warn("can not check namespace state")
+
+		return true
+	}
+
+	namespace := provider.message.Namespace
+	total := 0
+	wanted := false
+
+	check := func(replicas *int32) {
+		total++
+
+		// kubernetes default is 1 replica
+		if replicas == nil || *replicas > 0 {
+			wanted = true
+		}
+	}
+
+	deployments, err := clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		log.WithError(err).Warn("can not list deployments")
+
+		return true
+	}
+
+	for _, item := range deployments.Items {
+		check(item.Spec.Replicas)
+	}
+
+	statefulSets, err := clientset.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		log.WithError(err).Warn("can not list statefulsets")
+
+		return true
+	}
+
+	for _, item := range statefulSets.Items {
+		check(item.Spec.Replicas)
+	}
+
+	// no workloads - nothing to compare
+	return total == 0 || wanted
+}
+
+// processDatabases starts or stops databases, returns count of found databases.
+func (provider *Provider) processDatabases(ctx context.Context) (int, error) {
 	ctx, span := telemetry.Start(ctx, "webhook.aws.processDatabases")
 	defer span.End()
 
@@ -249,59 +420,152 @@ func (provider *Provider) processDatabases(ctx context.Context) error {
 		},
 	})
 	if err != nil {
-		return errors.Wrap(err, "error getting resources databases")
+		return 0, errors.Wrap(err, "error getting resources databases")
 	}
 
 	svc := rds.NewFromConfig(provider.awsConfig)
 
+	// process all databases in parallel, one failed (or waiting for capacity) database
+	// must not block or skip the others
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
+
 	for _, resource := range dbs.ResourceTagMappingList {
-		database, err := svc.DescribeDBInstances(ctx, &rds.DescribeDBInstancesInput{
-			DBInstanceIdentifier: resource.ResourceARN,
-		})
-		if err != nil {
-			return errors.Wrap(err, "error getting database")
-		}
+		wg.Add(1)
 
-		status := database.DBInstances[0].DBInstanceStatus
+		go func(arn *string) {
+			defer wg.Done()
 
-		switch provider.message.Event { //nolint:exhaustive
-		case types.EventStart:
-			// start instance only if it is stopped or inaccessible-encryption-credentials-recoverable
-			if *status != "stopped" && *status != "inaccessible-encryption-credentials-recoverable" {
-				log.Warn("database has invalid status=" + *status + " to start")
-
-				continue
-			}
-
-			result, err := svc.StartDBInstance(ctx, &rds.StartDBInstanceInput{
-				DBInstanceIdentifier: database.DBInstances[0].DBInstanceIdentifier,
-			})
+			err := provider.processDatabase(ctx, svc, arn)
 			if err != nil {
-				return errors.Wrap(err, "error while starting instances")
+				mu.Lock()
+				defer mu.Unlock()
+
+				// use database name in errors, arn contains account id
+				errs = append(errs, errors.Wrap(err, databaseName(arn)))
 			}
-
-			log.Debug(result)
-
-		case types.EventStop:
-			// stop instance only if it is available
-			if *status != "available" {
-				log.Warn("database has invalid status=" + *status + " to stop")
-
-				continue
-			}
-
-			result, err := svc.StopDBInstance(ctx, &rds.StopDBInstanceInput{
-				DBInstanceIdentifier: database.DBInstances[0].DBInstanceIdentifier,
-			})
-			if err != nil {
-				return errors.Wrap(err, "error while stoping instances")
-			}
-
-			log.Debug(result)
-		default:
-			log.Warn("unknown event " + provider.message.Event)
-		}
+		}(resource.ResourceARN)
 	}
 
+	wg.Wait()
+
+	return len(dbs.ResourceTagMappingList), stderrors.Join(errs...)
+}
+
+// databaseName returns database identifier from arn, arn:aws:rds:region:account:db:name.
+func databaseName(arn *string) string {
+	value := aws.ToString(arn)
+
+	return value[strings.LastIndex(value, ":")+1:]
+}
+
+// rdsClient is a subset of rds.Client used to start and stop databases.
+type rdsClient interface {
+	DescribeDBInstances(ctx context.Context, params *rds.DescribeDBInstancesInput, optFns ...func(*rds.Options)) (*rds.DescribeDBInstancesOutput, error)
+	StartDBInstance(ctx context.Context, params *rds.StartDBInstanceInput, optFns ...func(*rds.Options)) (*rds.StartDBInstanceOutput, error)
+	StopDBInstance(ctx context.Context, params *rds.StopDBInstanceInput, optFns ...func(*rds.Options)) (*rds.StopDBInstanceOutput, error)
+}
+
+// processDatabase starts or stops one database.
+func (provider *Provider) processDatabase(ctx context.Context, svc rdsClient, arn *string) error {
+	switch provider.message.Event { //nolint:exhaustive
+	case types.EventStart:
+		return startDatabase(ctx, svc, arn, defaultRetryPolicy, provider.startIsStillWanted)
+	case types.EventStop:
+		return stopDatabase(ctx, svc, arn)
+	default:
+		log.Warn("unknown event " + provider.message.Event)
+
+		return nil
+	}
+}
+
+func stopDatabase(ctx context.Context, svc rdsClient, arn *string) error {
+	database, err := svc.DescribeDBInstances(ctx, &rds.DescribeDBInstancesInput{
+		DBInstanceIdentifier: arn,
+	})
+	if err != nil {
+		return errors.Wrap(err, "error getting database")
+	}
+
+	if len(database.DBInstances) == 0 {
+		return errors.New("database not found")
+	}
+
+	status := aws.ToString(database.DBInstances[0].DBInstanceStatus)
+
+	// stop instance only if it is available
+	if status != statusAvailable {
+		log.WithField("database", databaseName(arn)).Warn("database has invalid status=" + status + " to stop")
+
+		return nil
+	}
+
+	result, err := svc.StopDBInstance(ctx, &rds.StopDBInstanceInput{
+		DBInstanceIdentifier: database.DBInstances[0].DBInstanceIdentifier,
+	})
+	if err != nil {
+		return errors.Wrap(err, "error while stopping database")
+	}
+
+	log.Debug(result)
+
 	return nil
+}
+
+// startDatabase starts database and retries while AWS can not start it right now:
+//   - InsufficientDBInstanceCapacity - AWS has no free capacity for the instance class in the availability zone,
+//     it is usually temporary.
+//   - database is still stopping, it can be started only after it is stopped.
+func startDatabase(ctx context.Context, svc rdsClient, arn *string, policy retryPolicy, stillWanted func(context.Context) bool) error {
+	return retryUntilDone(ctx, databaseName(arn), policy, stillWanted, func(ctx context.Context) (string, error) {
+		return tryStartDatabase(ctx, svc, arn)
+	})
+}
+
+// tryStartDatabase makes one attempt to start database, returns not empty retryReason if attempt must be repeated later.
+func tryStartDatabase(ctx context.Context, svc rdsClient, arn *string) (string, error) {
+	database, err := svc.DescribeDBInstances(ctx, &rds.DescribeDBInstancesInput{
+		DBInstanceIdentifier: arn,
+	})
+	if err != nil {
+		return "", errors.Wrap(err, "error getting database")
+	}
+
+	if len(database.DBInstances) == 0 {
+		return "", errors.New("database not found")
+	}
+
+	status := aws.ToString(database.DBInstances[0].DBInstanceStatus)
+
+	switch status {
+	case statusStopped, statusInaccessibleEncryptionCredentialsRecoverable:
+		// start instance only if it is stopped or inaccessible-encryption-credentials-recoverable
+	case statusStopping:
+		// previous stop is not finished, wait for it
+		return "database is stopping", nil
+	default:
+		log.WithField("database", databaseName(arn)).Warn("database has invalid status=" + status + " to start")
+
+		return "", nil
+	}
+
+	result, err := svc.StartDBInstance(ctx, &rds.StartDBInstanceInput{
+		DBInstanceIdentifier: database.DBInstances[0].DBInstanceIdentifier,
+	})
+	if err != nil {
+		var capacityErr *rdstypes.InsufficientDBInstanceCapacityFault
+		if errors.As(err, &capacityErr) {
+			return capacityErr.Error(), nil
+		}
+
+		return "", errors.Wrap(err, "error while starting database")
+	}
+
+	log.Debug(result)
+
+	return "", nil
 }
