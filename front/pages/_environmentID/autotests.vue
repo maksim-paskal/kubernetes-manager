@@ -40,14 +40,16 @@
         </template>
         <template v-slot:cell(Test)="row">
           {{ row.item.Test }}
-          <b-button v-if="row.item.PipelineEnv?.CUSTOM_ACTION" @click="showJSON(row.item.PipelineEnv)"
+          <b-button v-if="row.item.IsRerun" @click="showJSON(row.item.PipelineEnv)"
+            class="badge rounded-pill bg-secondary" title="Rerun of failed tests">rerun</b-button>
+          <b-button v-else-if="row.item.PipelineEnv?.CUSTOM_ACTION" @click="showJSON(row.item.PipelineEnv)"
             class="badge rounded-pill bg-primary" :title="JSON.stringify(row.item.PipelineEnv)">custom</b-button>
         </template>
         <template v-slot:cell(PipelineCreated)="row">
           <div :title="row.item.PipelineCreated">{{ row.item.PipelineCreatedHuman }}&nbsp;ago</div>
         </template>
         <template v-slot:cell(Actions)="row">
-          <b-button size="sm" v-if="row.item.Status === 'running'" variant="danger" @click="stopAutotest(row.item)">Stop</b-button>
+          <b-button size="sm" v-if="isInProgress(row.item.Status)" variant="danger" @click="stopAutotest(row.item)">Stop</b-button>
           <b-button size="sm" variant="outline-primary" target="_blank" :href="row.item.PipelineURL">Open
             Pipeline</b-button>&nbsp;
           <b-button size="sm" v-if="row.item.Status === 'success'" variant="outline-primary" target="_blank"
@@ -111,6 +113,10 @@ export default {
     }
   },
   methods: {
+    // not finished pipelines, the same list as in the backend check that blocks a new start
+    isInProgress(status) {
+      return ["created", "waiting_for_resource", "preparing", "pending", "running", "scheduled"].includes(status)
+    },
     startAutotest(item) {
       this.call('make-start-autotest', { Test: item.Test })
     },
