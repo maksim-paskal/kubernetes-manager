@@ -135,7 +135,11 @@ func StartServer(ctx context.Context) {
 		WriteTimeout: serverWriteTimeout,
 	}
 
+	shutdownDone := make(chan struct{})
+
 	go func() { //nolint:gosec
+		defer close(shutdownDone)
+
 		<-ctx.Done()
 
 		ctx, cancel := context.WithTimeout(context.Background(), config.Get().GetGracefulShutdown())
@@ -148,6 +152,10 @@ func StartServer(ctx context.Context) {
 	if err != nil && ctx.Err() == nil {
 		log.WithError(err).Fatal()
 	}
+
+	// ListenAndServe returns as soon as Shutdown is called, wait until the running requests are finished:
+	// a request can start a background operation (WaitBackgroundJobs) just before the server is stopped
+	<-shutdownDone
 }
 
 func handlerVersion(w http.ResponseWriter, _ *http.Request) {

@@ -19,6 +19,7 @@ spec:
         prometheus.io/scrape: 'true'
         prometheus.io/port: '9000'
     spec:
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | default 90 }}
       serviceAccountName: {{ .Release.Name }}
 {{ if .Values.tolerations }}
       tolerations:

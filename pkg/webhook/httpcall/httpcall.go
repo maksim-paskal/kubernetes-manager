@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/maksim-paskal/kubernetes-manager/pkg/config"
@@ -92,7 +93,7 @@ func (provider *Provider) Process(ctx context.Context) error {
 		bytes.NewBuffer(result),
 	)
 	if err != nil {
-		return errors.Wrap(err, "error creating request")
+		return errors.Wrap(withoutURL(err), "error creating request")
 	}
 
 	for key, value := range provider.Config.Headers {
@@ -101,7 +102,7 @@ func (provider *Provider) Process(ctx context.Context) error {
 
 	res, err := httpClient.Do(req)
 	if err != nil {
-		return errors.Wrap(err, "error sending request")
+		return errors.Wrap(withoutURL(err), "error sending request")
 	}
 
 	defer res.Body.Close()
@@ -111,4 +112,14 @@ func (provider *Provider) Process(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// withoutURL removes request url from the error, it can contain secrets (slack webhook token) and errors are sent to users.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+
+	return err
 }

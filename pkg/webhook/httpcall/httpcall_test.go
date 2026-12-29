@@ -13,6 +13,7 @@ limitations under the License.
 package httpcall_test
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -106,5 +107,114 @@ func TestNotify(t *testing.T) {
 	err = provider.Process(t.Context())
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// error text can contain quotes and new lines, request body must stay valid json.
+func TestStartFailedBodyIsValidJSON(t *testing.T) {
+	t.Parallel()
+
+	bodies := make(chan []byte, 1)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+
+		bodies <- body
+	}))
+	defer ts.Close()
+
+	provider := httpcall.Provider{}
+
+	conditions := config.WebHook{
+		Provider: "httpcall",
+		Events:   []types.Event{types.EventStartFailed},
+		Config: httpcall.ProviderConfig{
+			URL:  ts.URL,
+			Body: `{ "text": {{ printf ":x: %s: %s" .Message.Namespace .Message.Reason | toJson }} }`,
+		},
+	}
+	message := types.WebhookMessage{
+		Event:     types.EventStartFailed,
+		Namespace: "testNamespace",
+		Reason:    "Start failed: databases: \"db\": InsufficientDBInstanceCapacity\nscale: forbidden",
+	}
+
+	if err := provider.Init(conditions, message); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := provider.Process(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	body := <-bodies
+
+	result := struct{ Text string }{}
+	if err := json.Unmarshal(body, &result); err != nil {
+		t.Fatalf("invalid json %q: %v", body, err)
+	}
+
+	if !strings.Contains(result.Text, "InsufficientDBInstanceCapacity") {
+		t.Fatalf("unexpected text %q", result.Text)
+	}
+}
+
+// request url can contain secrets, it must not be in the error.
+func TestErrorHasNoURL(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.NotFoundHandler())
+	url := ts.URL + "/services/SECRETTOKEN"
+
+	ts.Close() // connection will be refused
+
+	provider := httpcall.Provider{}
+
+	conditions := config.WebHook{
+		Provider: "httpcall",
+		Config:   httpcall.ProviderConfig{URL: url, Body: "{}"},
+	}
+
+	if err := provider.Init(conditions, types.WebhookMessage{}); err != nil {
+		t.Fatal(err)
+	}
+
+	err := provider.Process(t.Context())
+	if err == nil {
+		t.Fatal("error expected")
+	}
+
+	if strings.Contains(err.Error(), "SECRETTOKEN") {
+		t.Fatalf("error must not contain url: %v", err)
+	}
+}
+
+// invalid url is reported by http.NewRequest with the full url, it must not be in the error.
+func TestInvalidURLHasNoSecret(t *testing.T) {
+	t.Parallel()
+
+	provider := httpcall.Provider{}
+
+	conditions := config.WebHook{
+		Provider: "httpcall",
+		Config:   httpcall.ProviderConfig{URL: "https://hooks.slack.com/services/T0/B0/SECRETTOKEN%zz", Body: "{}"},
+	}
+
+	if err := provider.Init(conditions, types.WebhookMessage{}); err != nil {
+		t.Fatal(err)
+	}
+
+	err := provider.Process(t.Context())
+	if err == nil {
+		t.Fatal("error expected")
+	}
+
+	if strings.Contains(err.Error(), "SECRETTOKEN") {
+		t.Fatalf("error must not contain url: %v", err)
 	}
 }

@@ -6,6 +6,12 @@ createDeployment: true
 
 replicas: 2
 
+# on shutdown the app waits for running requests (-gracefulShutdownSeconds, 5s by default) and then for running
+# start/pause of environments (-backgroundShutdownSeconds, 60s by default), starts that are still running
+# are reported by "start-failed" event (up to 10s) and the rest of spans are sent (up to 5s),
+# so it must be greater than their sum plus 15s
+terminationGracePeriodSeconds: 90
+
 tolerations: []
 nodeSelector: {}
 
