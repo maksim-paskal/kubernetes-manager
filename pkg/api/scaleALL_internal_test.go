@@ -74,3 +74,58 @@ func TestStartFailures(t *testing.T) {
 		t.Fatalf("unexpected failures %v", got)
 	}
 }
+
+func TestRedactAWSIdentifiers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "rds arn keeps the name",
+			in:   "databases: arn:aws:rds:us-east-1:680378825273:db:rds-main-stage: InsufficientDBInstanceCapacity",
+			want: "databases: rds-main-stage: InsufficientDBInstanceCapacity",
+		},
+		{
+			name: "arn with a slash and a trailing dot",
+			in:   "not authorized to perform sts:AssumeRole on arn:aws:iam::680378825273:role/some-role.",
+			want: "not authorized to perform sts:AssumeRole on some-role.",
+		},
+		{name: "account id", in: "account 680378825273 has no capacity", want: "account <id> has no capacity"},
+		{name: "other numbers are kept", in: "retry in 20 seconds, request 1234567", want: "retry in 20 seconds, request 1234567"},
+		{name: "no arn", in: "plain text", want: "plain text"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := redactAWSIdentifiers(tt.in); got != tt.want {
+				t.Fatalf("want %q, got %q", tt.want, got)
+			}
+		})
+	}
+}
+
+func TestStartFailedReasonHidesAWSIdentifiers(t *testing.T) {
+	t.Parallel()
+
+	reason := startFailedReason([]error{errors.New("arn:aws:rds:us-east-1:680378825273:db:rds-main-stage: no capacity")})
+
+	if strings.Contains(reason, "680378825273") || strings.Contains(reason, "arn:aws") || !strings.Contains(reason, "rds-main-stage") {
+		t.Fatalf("unexpected reason %q", reason)
+	}
+}
+
+func TestStartFailuresRequiredHTTPCall(t *testing.T) {
+	t.Parallel()
+
+	required := &webhook.ProviderError{Provider: webhook.ProviderHTTPCall, Err: errors.New("trigger failed"), StartRequired: true}
+
+	got := startFailures(&webhook.EventError{Errors: []*webhook.ProviderError{required}}, nil)
+	if len(got) != 1 || !errors.Is(got[0], required) {
+		t.Fatalf("httpcall with startRequired is a start failure, got %v", got)
+	}
+}

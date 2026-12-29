@@ -81,3 +81,35 @@ func TestNewEvent(t *testing.T) { //nolint:paralleltest // changes global config
 		t.Fatalf("unexpected calls failed=%d ok=%d other=%d", failedCalls.Load(), okCalls.Load(), otherEventCalls.Load())
 	}
 }
+
+// failed httpcall webhook is a start failure only if the webhook is marked as required for the start.
+func TestNewEventStartRequired(t *testing.T) { //nolint:paralleltest // changes global config
+	failed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer failed.Close()
+
+	oldWebHooks := config.Get().WebHooks
+
+	t.Cleanup(func() { config.Get().WebHooks = oldWebHooks })
+
+	config.Get().WebHooks = []config.WebHook{
+		{
+			Provider:      webhook.ProviderHTTPCall,
+			IDs:           []string{"cluster:namespace"},
+			StartRequired: true,
+			Config:        httpcall.ProviderConfig{URL: failed.URL, Body: "{}"},
+		},
+	}
+
+	err := webhook.NewEvent(t.Context(), types.WebhookMessage{Event: types.EventStart, Cluster: "cluster", Namespace: "namespace"})
+
+	var eventErr *webhook.EventError
+	if !errors.As(err, &eventErr) || len(eventErr.Errors) != 1 {
+		t.Fatalf("want one error, got %v", err)
+	}
+
+	if eventErr.Errors[0].IsNotification() {
+		t.Fatal("startRequired webhook must not be treated as a notification")
+	}
+}

@@ -309,37 +309,15 @@ func environmentOperation(ctx context.Context, r *http.Request, environmentID st
 		result.output = HandlerResultOutputRAW
 		result.Result = kubeconfigFile
 	case "make-pause":
-		go func() {
-			parentContext := copyContextSecurity(ctx, parentContext)
-
-			ctx, cancel := context.WithTimeout(parentContext, scaleMaxTime)
-			defer cancel()
-
-			ctx, span := telemetry.Start(ctx, "web.make-pause", trace.WithNewRoot())
-			defer span.End()
-
-			err := environment.ScaleALL(ctx, 0)
-			if err != nil {
-				log.WithError(err).Error()
-			}
-		}()
+		if err := scaleInBackground(ctx, environment, 0, "web.make-pause"); err != nil {
+			return result, err
+		}
 
 		result.Result = fmt.Sprintf("All pods in namespace %s will be paused next %s", environment.Namespace, scaleMaxTime)
 	case "make-start":
-		go func() {
-			parentContext := copyContextSecurity(ctx, parentContext)
-
-			ctx, cancel := context.WithTimeout(parentContext, scaleMaxTime)
-			defer cancel()
-
-			ctx, span := telemetry.Start(ctx, "web.make-start", trace.WithNewRoot())
-			defer span.End()
-
-			err := environment.ScaleALL(ctx, 1)
-			if err != nil {
-				log.WithError(err).Error()
-			}
-		}()
+		if err := scaleInBackground(ctx, environment, 1, "web.make-start"); err != nil {
+			return result, err
+		}
 
 		result.Result = fmt.Sprintf("All pods in namespace %s will be started next %s", environment.Namespace, scaleMaxTime)
 	case "make-delete":

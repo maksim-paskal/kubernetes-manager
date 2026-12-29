@@ -48,6 +48,10 @@ webhooks:
       }
 ```
 
+By default a failed `httpcall` webhook (for example slack is down) only notifies and does not mean that the environment
+was not started, so it does not produce `start-failed`. If the start of environment depends on the called service,
+set `startRequired: true` on the webhook (next to `provider`, `ids` and `events`).
+
 All webhooks of one event are called in parallel, failed or long running webhook (for example AWS waiting for database capacity)
 does not delay or skip the others.
 

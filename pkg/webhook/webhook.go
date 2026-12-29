@@ -14,6 +14,7 @@ package webhook
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -40,6 +41,8 @@ const ProviderHTTPCall = "httpcall"
 type ProviderError struct {
 	Provider string
 	Err      error
+	// webhook is marked as required for the start of environment
+	StartRequired bool
 }
 
 func (e *ProviderError) Error() string {
@@ -52,7 +55,7 @@ func (e *ProviderError) Unwrap() error {
 
 // IsNotification returns true if webhook only notifies users and does not manage infrastructure.
 func (e *ProviderError) IsNotification() bool {
-	return e.Provider == ProviderHTTPCall
+	return e.Provider == ProviderHTTPCall && !e.StartRequired
 }
 
 // EventError contains errors of all failed webhooks.
@@ -108,9 +111,13 @@ func NewEvent(ctx context.Context, message types.WebhookMessage) error {
 		go func(i int, condition config.WebHook) {
 			defer wg.Done()
 
-			err := processEvent(ctx, condition, message)
+			// providers can change properties of the message, do not share the map between parallel webhooks
+			conditionMessage := message
+			conditionMessage.Properties = maps.Clone(message.Properties)
+
+			err := processEvent(ctx, condition, conditionMessage)
 			if err != nil {
-				results[i] = &ProviderError{Provider: condition.Provider, Err: err}
+				results[i] = &ProviderError{Provider: condition.Provider, Err: err, StartRequired: condition.StartRequired}
 			}
 		}(i, condition)
 	}

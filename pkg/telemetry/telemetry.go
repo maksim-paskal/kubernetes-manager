@@ -28,6 +28,17 @@ import (
 
 const serviceName = "kubernetes-manager"
 
+var traceProvider *sdktrace.TracerProvider
+
+// Shutdown sends not exported spans, call it when all the work (including background jobs) is finished.
+func Shutdown(ctx context.Context) error {
+	if traceProvider == nil {
+		return nil
+	}
+
+	return errors.Wrap(traceProvider.Shutdown(ctx), "error shutting down tracer provider")
+}
+
 func Init(ctx context.Context) error {
 	otelExporter, err := otlptracegrpc.New(ctx)
 	if err != nil {
@@ -43,15 +54,10 @@ func Init(ctx context.Context) error {
 		return errors.Wrap(err, "error creating resource")
 	}
 
-	traceProvider := sdktrace.NewTracerProvider(
+	traceProvider = sdktrace.NewTracerProvider(
 		sdktrace.WithBatcher(otelExporter),
 		sdktrace.WithResource(traceResource),
 	)
-
-	go func() {
-		<-ctx.Done()
-		_ = traceProvider.Shutdown(ctx)
-	}()
 
 	otel.SetTracerProvider(traceProvider)
 	otel.SetTextMapPropagator(propagation.TraceContext{})

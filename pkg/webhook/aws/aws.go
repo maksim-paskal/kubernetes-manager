@@ -54,6 +54,8 @@ const (
 	startRetryMaxDuration = 4 * time.Minute
 
 	errCodeInsufficientInstanceCapacity = "InsufficientInstanceCapacity"
+	// instance can not be started because it is still stopping.
+	errCodeIncorrectInstanceState = "IncorrectInstanceState"
 )
 
 var errNoResources = errors.New("no instances or databases found by tags")
@@ -260,7 +262,13 @@ func (provider *Provider) processInstances(ctx context.Context) (int, error) {
 	return len(instances), err
 }
 
-// startInstances starts instances and retries while AWS has no capacity to start them.
+// isRetryableInstanceError returns true if instances can be started later:
+// AWS has no capacity now or the previous stop is not finished yet.
+func isRetryableInstanceError(code string) bool {
+	return code == errCodeInsufficientInstanceCapacity || code == errCodeIncorrectInstanceState
+}
+
+// startInstances starts instances and retries while AWS can not start them right now.
 func startInstances(ctx context.Context, svc ec2Client, instances []string, policy retryPolicy, stillWanted func(context.Context) bool) error {
 	return retryUntilDone(ctx, "instances", policy, stillWanted, func(ctx context.Context) (string, error) {
 		_, err := svc.StartInstances(ctx, &ec2.StartInstancesInput{
@@ -269,7 +277,7 @@ func startInstances(ctx context.Context, svc ec2Client, instances []string, poli
 		})
 		if err != nil {
 			var apiErr smithy.APIError
-			if errors.As(err, &apiErr) && apiErr.ErrorCode() == errCodeInsufficientInstanceCapacity {
+			if errors.As(err, &apiErr) && isRetryableInstanceError(apiErr.ErrorCode()) {
 				return err.Error(), nil
 			}
 
@@ -526,6 +534,16 @@ func startDatabase(ctx context.Context, svc rdsClient, arn *string, policy retry
 	})
 }
 
+// isBrokenDatabaseStatus returns true for statuses that mean the database will not be available without manual actions.
+func isBrokenDatabaseStatus(status string) bool {
+	switch status {
+	case "failed", "storage-full", "restore-error", "inaccessible-encryption-credentials":
+		return true
+	default:
+		return strings.HasPrefix(status, "incompatible-")
+	}
+}
+
 // tryStartDatabase makes one attempt to start database, returns not empty retryReason if attempt must be repeated later.
 func tryStartDatabase(ctx context.Context, svc rdsClient, arn *string) (string, error) {
 	database, err := svc.DescribeDBInstances(ctx, &rds.DescribeDBInstancesInput{
@@ -548,6 +566,11 @@ func tryStartDatabase(ctx context.Context, svc rdsClient, arn *string) (string, 
 		// previous stop is not finished, wait for it
 		return "database is stopping", nil
 	default:
+		if isBrokenDatabaseStatus(status) {
+			return "", errors.Errorf("database has status %s and can not be started", status)
+		}
+
+		// available, starting, backing-up, ... - database is started or is starting now
 		log.WithField("database", databaseName(arn)).Warn("database has invalid status=" + status + " to start")
 
 		return "", nil

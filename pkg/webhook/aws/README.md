@@ -25,8 +25,15 @@ kubernetes-manager/namespace: some-namespace
 ## Start retries
 
 AWS can have no free capacity for the instance class in the availability zone
-(`InsufficientDBInstanceCapacity` for RDS, `InsufficientInstanceCapacity` for EC2) and databases can be still stopping
-after the namespace pause. On `start` event the module retries every 20 seconds (up to 4 minutes) and stops retries
-if the namespace was paused in the meantime (all deployments and statefulsets have zero replicas on two checks in a row). If instances and databases are not started, event `start-failed` is sent
-to other webhooks.
+(`InsufficientDBInstanceCapacity` for RDS, `InsufficientInstanceCapacity` for EC2) and databases/instances can be still
+stopping after the namespace pause (`IncorrectInstanceState` for EC2). On `start` event the module retries every 20 seconds
+(up to 4 minutes) and stops retries if the namespace was paused in the meantime (all deployments and statefulsets have zero
+replicas on two checks in a row). If instances and databases are not started, event `start-failed` is sent to other webhooks.
+
+A database in a broken status (`failed`, `storage-full`, `restore-error`, `incompatible-*`,
+`inaccessible-encryption-credentials`) can not be started without manual actions, it is reported as an error immediately.
+
+The retries are longer than the shutdown wait of kubernetes-manager (`-backgroundShutdownSeconds`, 60 seconds by default):
+if the pod is restarted while waiting for AWS capacity, the start is interrupted and event `start-failed`
+("interrupted by restart of kubernetes-manager, start the environment again") is sent.
 

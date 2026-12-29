@@ -104,6 +104,9 @@ func TestStartDatabase(t *testing.T) {
 			client:     &fakeRDS{statuses: []string{"stopping", "stopping", "stopped"}},
 			wantStarts: 1,
 		},
+		{name: "failed status", client: &fakeRDS{statuses: []string{"failed"}}, wantStarts: 0, wantErr: true},
+		{name: "storage full", client: &fakeRDS{statuses: []string{"storage-full"}}, wantStarts: 0, wantErr: true},
+		{name: "incompatible status", client: &fakeRDS{statuses: []string{"incompatible-network"}}, wantStarts: 0, wantErr: true},
 		{
 			name:       "other error is not retried",
 			client:     &fakeRDS{statuses: []string{"stopped"}, startErrs: []error{&rdstypes.InvalidDBInstanceStateFault{}}},
@@ -308,8 +311,19 @@ func TestStartInstances(t *testing.T) {
 
 	capacity := &smithy.GenericAPIError{Code: errCodeInsufficientInstanceCapacity, Message: "no capacity"}
 	denied := &smithy.GenericAPIError{Code: "UnauthorizedOperation", Message: "denied"}
+	stopping := &smithy.GenericAPIError{Code: errCodeIncorrectInstanceState, Message: "instance is stopping"}
 
 	client := &fakeEC2{startErrs: []error{capacity, capacity}}
+	if err := startInstances(context.Background(), client, []string{"i-1"}, fastPolicy(), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if client.starts != 3 {
+		t.Fatalf("want 3 starts, got %d", client.starts)
+	}
+
+	// start right after the pause: instance is still stopping
+	client = &fakeEC2{startErrs: []error{stopping, stopping}}
 	if err := startInstances(context.Background(), client, []string{"i-1"}, fastPolicy(), nil); err != nil {
 		t.Fatal(err)
 	}

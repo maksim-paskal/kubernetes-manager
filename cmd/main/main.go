@@ -41,6 +41,8 @@ const (
 	defaultLeaseDuration = 15 * time.Second
 	defaultRenewDeadline = 10 * time.Second
 	defaultRetryPeriod   = 2 * time.Second
+	// time to send the rest of spans on shutdown.
+	telemetryShutdownTimeout = 5 * time.Second
 )
 
 func main() {
@@ -104,8 +106,17 @@ func main() {
 		log.WithError(err).Fatal()
 	}
 
+	// leader election releases the lease on shutdown, it must be finished before the exit
+	leaderElectionStopped := make(chan struct{})
+
 	if *config.Get().BatchEnabled {
-		go RunLeaderElection(ctx)
+		go func() {
+			defer close(leaderElectionStopped)
+
+			RunLeaderElection(ctx)
+		}()
+	} else {
+		close(leaderElectionStopped)
 	}
 
 	go func() {
@@ -126,13 +137,53 @@ func main() {
 		time.Sleep(config.Get().GetGracefulShutdown())
 	})
 
-	go web.StartServer(ctx)
+	serverStopped := make(chan struct{})
+
+	go func() {
+		defer close(serverStopped)
+
+		web.StartServer(ctx)
+	}()
 
 	<-ctx.Done()
 
 	log.Info("Shutting down...")
 
-	time.Sleep(config.Get().GetGracefulShutdown())
+	// wait until the requests are finished (one of them can start an operation in background)
+	// and the lease of the batch leader is released
+	waitStopped(config.Get().GetGracefulShutdown(), serverStopped, leaderElectionStopped)
+
+	// the server is stopped (or it is too late to wait for it): new operations are not accepted
+	web.CloseBackgroundJobs()
+
+	// start/pause of environments are running in background, do not interrupt them
+	if !web.WaitBackgroundJobs(config.Get().GetBackgroundShutdown()) {
+		log.Warn("Some start/pause operations are not finished, they will be interrupted")
+
+		web.NotifyInterruptedJobs()
+	}
+
+	// all the work is finished, send the rest of spans
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), telemetryShutdownTimeout)
+	defer cancelShutdown()
+
+	if err := telemetry.Shutdown(shutdownCtx); err != nil {
+		log.WithError(err).Warn()
+	}
+}
+
+// waitStopped waits until all channels are closed, but not longer than timeout.
+func waitStopped(timeout time.Duration, stopped ...<-chan struct{}) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	for _, ch := range stopped {
+		select {
+		case <-ch:
+		case <-timer.C:
+			return
+		}
+	}
 }
 
 func RunLeaderElection(ctx context.Context) {

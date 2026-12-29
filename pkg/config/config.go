@@ -36,6 +36,7 @@ const (
 	defaultRemoveBranchLastScaleDate = 10
 	defaultBatchShedulePeriodSeconds = 30 * 60 // 30 minutes
 	defaultGracefulShutdownSeconds   = 5
+	defaultBackgroundShutdownSeconds = 60
 
 	TemporaryTokenRandLength    = 5
 	TemporaryTokenDurationHours = 10
@@ -271,6 +272,9 @@ type WebHook struct {
 	Config   any
 	IDs      []string
 	Events   []types.Event
+	// by default failed httpcall webhook only notifies users and is not a reason of "start-failed" event,
+	// set it to true if the start of environment depends on this webhook.
+	StartRequired bool
 }
 
 type Snapshot struct {
@@ -390,6 +394,11 @@ var config = Type{
 	BatchEnabled:          flag.Bool("batch.enabled", true, "enable batch operations"),
 
 	GracefulShutdownSeconds: flag.Int("gracefulShutdownSeconds", defaultGracefulShutdownSeconds, "graceful shutdown timeout"),
+	BackgroundShutdownSeconds: flag.Int(
+		"backgroundShutdownSeconds",
+		defaultBackgroundShutdownSeconds,
+		"how long to wait for running start/pause of environments on shutdown, gracefulShutdownSeconds + this + 15 must be less than terminationGracePeriodSeconds",
+	),
 
 	ScaleDownDelay: NewScaleDownDelayOpts(),
 
@@ -399,7 +408,8 @@ var config = Type{
 }
 
 type Type struct {
-	GracefulShutdownSeconds *int
+	GracefulShutdownSeconds   *int
+	BackgroundShutdownSeconds *int
 
 	ConfigPath                 *string
 	LogLevel                   *string
@@ -588,6 +598,10 @@ func (t *Type) String() string {
 
 func (t *Type) GetBatchShedulePeriod() time.Duration {
 	return time.Duration(*t.BatchShedulePeriodSeconds) * time.Second
+}
+
+func (t *Type) GetBackgroundShutdown() time.Duration {
+	return time.Duration(*t.BackgroundShutdownSeconds) * time.Second
 }
 
 func (t *Type) GetGracefulShutdown() time.Duration {
